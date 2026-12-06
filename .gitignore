@@ -1,0 +1,23 @@
+# Build output
+/.bin/
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+
+# Coverage
+coverage.*
+*.coverprofile
+
+# Go workspace (local only)
+go.work
+go.work.sum
+
+# Env and secrets
+.env
+.env.*
+!.env.example
+
+# OS
+.DS_Store
