@@ -1,0 +1,12 @@
+# Live reload for development: rebuild and restart rivet on every save.
+root = "."
+tmp_dir = ".bin/air"
+
+[build]
+  cmd = "go build -o .bin/rivet ./cmd"
+  entrypoint = [".bin/rivet"]
+  include_ext = ["go"]
+  exclude_dir = [".bin", ".references", ".temp", ".scripts"]
+  exclude_regex = ["_test.go"]
+  send_interrupt = true
+  kill_delay = "5s"
