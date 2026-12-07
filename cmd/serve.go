@@ -2,8 +2,8 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/signal"
 	"syscall"
@@ -36,14 +36,16 @@ func serveCmd() *cli.Command {
 	return cmd
 }
 
-// serve proxies the config file's routes until ctx ends; SIGHUP rereads the file.
-func serve(ctx context.Context, configPath string, log io.Writer) error {
+// serve proxies the config file's routes until ctx ends, logging to out; SIGHUP rereads the file.
+func serve(ctx context.Context, configPath string, out io.Writer) error {
+	logger := log.New(out, "rivet: ", 0)
+
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return err
 	}
 
-	srv, err := server.New(cfg, server.DefaultLimits())
+	srv, err := server.New(cfg, server.DefaultLimits(), logger)
 	if err != nil {
 		return err
 	}
@@ -53,16 +55,16 @@ func serve(ctx context.Context, configPath string, log io.Writer) error {
 	signal.Notify(hangup, syscall.SIGHUP)
 	defer signal.Stop(hangup)
 
-	go reloadOnHangup(ctx, hangup, srv, configPath, log)
+	go reloadOnHangup(ctx, hangup, srv, configPath, logger)
 
-	fmt.Fprintf(log, "rivet: listening on %s\n", srv.Addr())
+	logger.Printf("listening on %s", srv.Addr())
 
 	return srv.Serve(ctx)
 }
 
 // reloadOnHangup rereads the config on every SIGHUP that hangup brings.
 // A broken file is reported and the old routes stay.
-func reloadOnHangup(ctx context.Context, hangup <-chan os.Signal, srv *server.Server, configPath string, log io.Writer) {
+func reloadOnHangup(ctx context.Context, hangup <-chan os.Signal, srv *server.Server, configPath string, logger *log.Logger) {
 	for {
 		select {
 		case <-ctx.Done():
@@ -72,11 +74,11 @@ func reloadOnHangup(ctx context.Context, hangup <-chan os.Signal, srv *server.Se
 
 		cfg, err := config.Load(configPath)
 		if err != nil {
-			fmt.Fprintf(log, "rivet: reload failed, old routes kept: %s\n", err)
+			logger.Printf("reload failed, old routes kept: %s", err)
 			continue
 		}
 
 		srv.Reload(cfg)
-		fmt.Fprintln(log, "rivet: reloaded")
+		logger.Print("reloaded")
 	}
 }

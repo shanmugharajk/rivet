@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"log"
 	"net"
 	"net/http"
 	"time"
@@ -10,14 +11,29 @@ import (
 	"github.com/shanmugharajk/rivet/internal/proxy"
 )
 
-// Limits are the bounds rivet serve runs with; for now, how long a stop waits.
+// Limits bound what one client can cost us.
 type Limits struct {
-	ShutdownGrace time.Duration // for requests in flight when we stop
+	ReadHeaderTimeout time.Duration // a client gets this long to send its request, or we hang up
+	IdleTimeout       time.Duration // an open connection with no next request is closed after this
+	MaxHeaderBytes    int           // bigger headers are refused (431)
+	MaxBodyBytes      int64         // bigger bodies are refused (413)
+	ShutdownGrace     time.Duration // on stop, requests already taken get this long to finish
 }
+
+const (
+	kib = 1024
+	mib = 1024 * kib
+)
 
 // DefaultLimits are the limits rivet serve runs with.
 func DefaultLimits() Limits {
-	return Limits{ShutdownGrace: 30 * time.Second}
+	return Limits{
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		MaxHeaderBytes:    64 * kib,
+		MaxBodyBytes:      100 * mib,
+		ShutdownGrace:     30 * time.Second,
+	}
 }
 
 // Server is a listening rivet whose routes can be replaced while it serves.
@@ -26,22 +42,29 @@ type Server struct {
 	listener net.Listener
 	http     *http.Server
 	grace    time.Duration
+	logger   *log.Logger // for requests that could not be forwarded
 }
 
 // New listens on cfg's address; nothing is served until Serve.
-func New(cfg config.Config, limits Limits) (*Server, error) {
+func New(cfg config.Config, limits Limits, logger *log.Logger) (*Server, error) {
 	listener, err := net.Listen("tcp", cfg.HTTPAddress)
 	if err != nil {
 		return nil, err
 	}
 
-	router := proxy.NewRouter(handlers(cfg))
+	router := proxy.NewRouter(handlers(cfg, logger))
 
 	return &Server{
 		router:   router,
 		listener: listener,
-		http:     &http.Server{Handler: router},
 		grace:    limits.ShutdownGrace,
+		logger:   logger,
+		http: &http.Server{
+			Handler:           proxy.LimitBody(limits.MaxBodyBytes, router),
+			ReadHeaderTimeout: limits.ReadHeaderTimeout,
+			IdleTimeout:       limits.IdleTimeout,
+			MaxHeaderBytes:    limits.MaxHeaderBytes,
+		},
 	}, nil
 }
 
@@ -52,7 +75,7 @@ func (s *Server) Addr() string {
 
 // Reload replaces the routes with cfg's. The listen address stays.
 func (s *Server) Reload(cfg config.Config) {
-	s.router.Swap(handlers(cfg))
+	s.router.Swap(handlers(cfg, s.logger))
 }
 
 // Serve answers requests until ctx is cancelled, then lets requests
@@ -78,11 +101,11 @@ func (s *Server) Serve(ctx context.Context) error {
 }
 
 // handlers builds one handler per host from cfg.
-func handlers(cfg config.Config) map[string]http.Handler {
+func handlers(cfg config.Config, logger *log.Logger) map[string]http.Handler {
 	routes := make(map[string]http.Handler, len(cfg.Routes))
 
 	for _, route := range cfg.Routes {
-		routes[route.Host] = proxy.Forward(route.UpstreamURL)
+		routes[route.Host] = proxy.Forward(route.UpstreamURL, logger)
 	}
 
 	return routes
