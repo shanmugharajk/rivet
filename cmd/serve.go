@@ -73,12 +73,15 @@ func reloadOnHangup(ctx context.Context, hangup <-chan os.Signal, srv *server.Se
 		}
 
 		cfg, err := config.Load(configPath)
+		if err == nil {
+			err = srv.Reload(cfg)
+		}
+
 		if err != nil {
 			logger.Printf("reload failed, old routes kept: %s", err)
 			continue
 		}
 
-		srv.Reload(cfg)
 		logger.Print("reloaded")
 	}
 }

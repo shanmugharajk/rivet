@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/shanmugharajk/rivet/internal/config"
 	"github.com/shanmugharajk/rivet/internal/proxy"
+	"github.com/shanmugharajk/rivet/internal/static"
 )
 
 // Limits bound what one client can cost us.
@@ -46,13 +48,19 @@ type Server struct {
 }
 
 // New listens on cfg's address; nothing is served until Serve.
+// Requests that could not be forwarded are logged to logger.
 func New(cfg config.Config, limits Limits, logger *log.Logger) (*Server, error) {
+	routes, err := handlers(cfg, logger)
+	if err != nil {
+		return nil, err
+	}
+
 	listener, err := net.Listen("tcp", cfg.HTTPAddress)
 	if err != nil {
 		return nil, err
 	}
 
-	router := proxy.NewRouter(handlers(cfg, logger))
+	router := proxy.NewRouter(routes)
 
 	return &Server{
 		router:   router,
@@ -74,8 +82,15 @@ func (s *Server) Addr() string {
 }
 
 // Reload replaces the routes with cfg's. The listen address stays.
-func (s *Server) Reload(cfg config.Config) {
-	s.router.Swap(handlers(cfg, s.logger))
+func (s *Server) Reload(cfg config.Config) error {
+	routes, err := handlers(cfg, s.logger)
+	if err != nil {
+		return err
+	}
+
+	s.router.Swap(routes)
+
+	return nil
 }
 
 // Serve answers requests until ctx is cancelled, then lets requests
@@ -100,13 +115,23 @@ func (s *Server) Serve(ctx context.Context) error {
 	return s.http.Shutdown(graceCtx)
 }
 
-// handlers builds one handler per host from cfg.
-func handlers(cfg config.Config, logger *log.Logger) map[string]http.Handler {
-	routes := make(map[string]http.Handler, len(cfg.Routes))
+// handlers builds one handler per host from cfg: a proxy or a site,
+// both just an http.Handler to the router.
+func handlers(cfg config.Config, logger *log.Logger) (map[string]http.Handler, error) {
+	routes := make(map[string]http.Handler, len(cfg.Routes)+len(cfg.Sites))
 
 	for _, route := range cfg.Routes {
 		routes[route.Host] = proxy.Forward(route.UpstreamURL, logger)
 	}
 
-	return routes
+	for _, site := range cfg.Sites {
+		handler, err := static.NewSite(site.Dir)
+		if err != nil {
+			return nil, fmt.Errorf("site %s: %w", site.Host, err)
+		}
+
+		routes[site.Host] = handler
+	}
+
+	return routes, nil
 }

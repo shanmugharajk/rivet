@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/shanmugharajk/rivet/internal/proxy"
@@ -17,6 +18,7 @@ import (
 type Config struct {
 	HTTPAddress string  `json:"http_address"`
 	Routes      []Route `json:"routes"`
+	Sites       []Site  `json:"sites"`
 }
 
 // Route sends one host to an upstream URL.
@@ -26,6 +28,12 @@ type Route struct {
 
 	// UpstreamURL is Upstream parsed, set by Parse; not in the file.
 	UpstreamURL *url.URL `json:"-"`
+}
+
+// Site serves the files in one folder for one host.
+type Site struct {
+	Host string `json:"host"`
+	Dir  string `json:"dir"`
 }
 
 // Default returns the values used for any field the file leaves out.
@@ -73,24 +81,21 @@ func Parse(r io.Reader) (Config, error) {
 	return cfg, nil
 }
 
-// check normalises every host, parses every upstream and reports the first broken field by name.
+// check normalises every host and folder, parses every upstream and reports the first broken field by name.
 func (c *Config) check() error {
 	if c.HTTPAddress == "" {
 		return errors.New("http_address: empty")
 	}
 
-	seen := make(map[string]bool, len(c.Routes))
+	// A host belongs to one route or one site, never both.
+	seen := make(map[string]bool, len(c.Routes)+len(c.Sites))
 
 	for i := range c.Routes {
 		route := &c.Routes[i]
 
-		host, err := checkHost(route.Host)
+		host, err := claimHost(route.Host, seen)
 		if err != nil {
 			return fmt.Errorf("routes[%d].host: %w", i, err)
-		}
-
-		if seen[host] {
-			return fmt.Errorf("routes[%d].host: duplicate host %q", i, host)
 		}
 
 		upstream, err := parseUpstream(route.Upstream)
@@ -98,14 +103,47 @@ func (c *Config) check() error {
 			return fmt.Errorf("routes[%d].upstream: %w", i, err)
 		}
 
-		seen[host] = true
 		route.Host = host
 		route.UpstreamURL = upstream
+	}
+
+	for i := range c.Sites {
+		site := &c.Sites[i]
+
+		host, err := claimHost(site.Host, seen)
+		if err != nil {
+			return fmt.Errorf("sites[%d].host: %w", i, err)
+		}
+
+		dir, err := checkDir(site.Dir)
+		if err != nil {
+			return fmt.Errorf("sites[%d].dir: %w", i, err)
+		}
+
+		site.Host = host
+		site.Dir = dir
 	}
 
 	return nil
 }
 
+// claimHost normalises raw and marks it taken in seen.
+func claimHost(raw string, seen map[string]bool) (string, error) {
+	host, err := checkHost(raw)
+	if err != nil {
+		return "", err
+	}
+
+	if seen[host] {
+		return "", fmt.Errorf("duplicate host %q", host)
+	}
+
+	seen[host] = true
+
+	return host, nil
+}
+
+// checkHost normalises raw; a URL or an empty name is refused.
 func checkHost(raw string) (string, error) {
 	if strings.Contains(raw, "/") {
 		return "", errors.New("want a name like example.com, not a URL")
@@ -135,4 +173,17 @@ func parseUpstream(raw string) (*url.URL, error) {
 	}
 
 	return u, nil
+}
+
+// checkDir wants an absolute path: rivet's working folder depends on how it was started.
+func checkDir(raw string) (string, error) {
+	if raw == "" {
+		return "", errors.New("empty")
+	}
+
+	if !filepath.IsAbs(raw) {
+		return "", errors.New("want an absolute path")
+	}
+
+	return filepath.Clean(raw), nil
 }

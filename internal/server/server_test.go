@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -107,10 +109,47 @@ func TestDeadUpstreamIsBadGateway(t *testing.T) {
 func TestReloadReplacesRoutes(t *testing.T) {
 	srv := start(t, testLimits(), route("app.test", upstream(t, answer("one"))))
 
-	srv.Reload(configOf(route("app.test", upstream(t, answer("two")))))
+	if err := srv.Reload(configOf(route("app.test", upstream(t, answer("two"))))); err != nil {
+		t.Fatalf("Reload() error = %v", err)
+	}
 
 	if _, body := get(t, srv, "app.test"); body != "two" {
 		t.Errorf("after Reload got %q, want %q", body, "two")
+	}
+}
+
+func TestServeSitesNextToRoutes(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("site"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := configOf(route("app.test", upstream(t, answer("app"))))
+	cfg.Sites = []config.Site{{Host: "site.test", Dir: dir}}
+
+	srv := startConfig(t, cfg, testLimits())
+
+	if status, body := get(t, srv, "site.test"); status != http.StatusOK || body != "site" {
+		t.Errorf("site: got %d %q, want 200 %q", status, body, "site")
+	}
+
+	if status, body := get(t, srv, "app.test"); status != http.StatusOK || body != "app" {
+		t.Errorf("route: got %d %q, want 200 %q", status, body, "app")
+	}
+}
+
+func TestReloadWithMissingSiteFolderKeepsOldRoutes(t *testing.T) {
+	srv := start(t, testLimits(), route("app.test", upstream(t, answer("app"))))
+
+	broken := configOf()
+	broken.Sites = []config.Site{{Host: "site.test", Dir: filepath.Join(t.TempDir(), "missing")}}
+
+	if err := srv.Reload(broken); err == nil {
+		t.Error("Reload() error = nil, want an error for the missing folder")
+	}
+
+	if status, body := get(t, srv, "app.test"); status != http.StatusOK || body != "app" {
+		t.Errorf("got %d %q, want the old route: 200 %q", status, body, "app")
 	}
 }
 
@@ -140,7 +179,9 @@ func TestReloadUnderLoadDropsNoRequest(t *testing.T) {
 			cfg = two
 		}
 
-		srv.Reload(cfg)
+		if err := srv.Reload(cfg); err != nil {
+			t.Fatalf("Reload() error = %v", err)
+		}
 	}
 
 	clients.Wait()

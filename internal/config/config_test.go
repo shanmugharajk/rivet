@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -98,6 +99,17 @@ func TestParseRejectsBadConfig(t *testing.T) {
 			]}`,
 			`routes[1].host: duplicate host "a.com"`,
 		},
+		{"empty site host", `{"sites": [{"host": "", "dir": "/srv/a"}]}`, "sites[0].host"},
+		{"missing site dir", `{"sites": [{"host": "a.com"}]}`, "sites[0].dir: empty"},
+		{"relative site dir", `{"sites": [{"host": "a.com", "dir": "site"}]}`, "sites[0].dir: want an absolute path"},
+		{
+			"site and route on one host",
+			`{
+				"routes": [{"host": "a.com", "upstream": "http://x"}],
+				"sites": [{"host": "A.com", "dir": "/srv/a"}]
+			}`,
+			`sites[0].host: duplicate host "a.com"`,
+		},
 	}
 
 	for _, tt := range tests {
@@ -111,6 +123,21 @@ func TestParseRejectsBadConfig(t *testing.T) {
 				t.Errorf("error = %q, want it to contain %q", err, tt.has)
 			}
 		})
+	}
+}
+
+func TestParseSites(t *testing.T) {
+	cfg, err := Parse(strings.NewReader(`{"sites": [
+		{"host": "Docs.Example.com", "dir": "/srv/docs/"}
+	]}`))
+	if err != nil {
+		t.Fatalf("Parse() error = %v, want nil", err)
+	}
+
+	want := []Site{{Host: "docs.example.com", Dir: "/srv/docs"}}
+
+	if !slices.Equal(cfg.Sites, want) {
+		t.Errorf("Sites = %+v, want %+v", cfg.Sites, want)
 	}
 }
 
