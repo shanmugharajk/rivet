@@ -7,8 +7,28 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/shanmugharajk/rivet/internal/cli"
 	"github.com/shanmugharajk/rivet/internal/proxy"
 )
+
+func serveCmd() *cli.Command {
+	return &cli.Command{
+		Use:   "serve <addr> <host>=<upstream>...",
+		Short: "Run the server",
+		Run: func(cmd *cli.Command, args []string) error {
+			if len(args) < 2 {
+				return cli.Usagef("serve needs an address and at least one route")
+			}
+
+			routes, err := parseRoutes(args[1:])
+			if err != nil {
+				return cli.Usagef("%s", err)
+			}
+
+			return serve(args[0], routes)
+		},
+	}
+}
 
 func serve(addr string, routes map[string]http.Handler) error {
 	return http.ListenAndServe(addr, proxy.NewRouter(routes))

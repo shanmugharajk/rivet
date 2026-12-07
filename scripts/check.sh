@@ -5,8 +5,7 @@
 # -o pipefail: a pipe fails if any command in it fails.
 set -euo pipefail
 
-root_folder=$(git rev-parse --show-toplevel)
-cd "$root_folder"
+cd "$(dirname "$0")/.."
 
 package_dirs=$(go list -f '{{.Dir}}' ./...)
 
@@ -17,6 +16,8 @@ if [[ -n "$unformatted" ]]; then
   exit 1
 fi
 
-go vet ./...
+# The tags take in the tests that need Pebble or Docker: vetted, not run.
+go vet -tags docker,pebble ./...
 
-go test ./...
+# -count=1: never a cached result.
+go test -race -count=1 ./...

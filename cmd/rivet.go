@@ -3,57 +3,37 @@ package main
 import (
 	"fmt"
 	"os"
+
+	"github.com/shanmugharajk/rivet/internal/cli"
 )
 
 var version = "dev"
 
-const usage = `Usage:
-  rivet version
-  rivet serve <addr> <host>=<upstream>...`
-
-func printUsageAndExit() {
-	fmt.Fprintln(os.Stderr, usage)
-	os.Exit(2)
+func main() {
+	os.Exit(newRoot().Execute(os.Args[1:]))
 }
 
-func main() {
-	// os.Args[0] - path to the running executable
-	args := os.Args[1:]
+func newRoot() *cli.Command {
+	root := &cli.Command{Use: "rivet", Short: "A tiny self-hosted PaaS"}
 
-	if len(args) == 0 {
-		printUsageAndExit()
-	}
+	root.AddCommand(versionCmd())
+	root.AddCommand(serveCmd())
 
-	cmd := args[0]
+	return root
+}
 
-	switch cmd {
-	case "version":
-		if len(args) != 1 {
-			printUsageAndExit()
-		}
-		fmt.Println("rivet", version)
+func versionCmd() *cli.Command {
+	return &cli.Command{
+		Use:   "version",
+		Short: "Print the version",
+		Run: func(cmd *cli.Command, args []string) error {
+			if len(args) != 0 {
+				return cli.Usagef("version takes no arguments")
+			}
 
-	case "serve":
-		serveArgs := args[1:]
-		if len(serveArgs) < 2 {
-			printUsageAndExit()
-		}
+			fmt.Fprintln(cmd.Out(), "rivet", version)
 
-		addr := serveArgs[0]
-		pairs := serveArgs[1:]
-
-		routes, err := parseRoutes(pairs)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "rivet:", err)
-			os.Exit(2)
-		}
-
-		if err := serve(addr, routes); err != nil {
-			fmt.Fprintln(os.Stderr, "rivet:", err)
-			os.Exit(1)
-		}
-
-	default:
-		printUsageAndExit()
+			return nil
+		},
 	}
 }
