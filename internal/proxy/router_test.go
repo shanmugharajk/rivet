@@ -4,8 +4,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 )
+
+// == router tests ==
 
 func TestRouterRoutesByHost(t *testing.T) {
 	router := NewRouter(map[string]http.Handler{
@@ -67,6 +70,54 @@ func TestRouterMissingHostIsBadRequest(t *testing.T) {
 		})
 	}
 }
+
+// == swap tests ==
+
+func TestSwapReplacesEveryRoute(t *testing.T) {
+	router := NewRouter(map[string]http.Handler{"old.example.com": answer("old")})
+
+	router.Swap(map[string]http.Handler{"New.Example.com": answer("new")})
+
+	if status, _ := serve(router, "old.example.com"); status != http.StatusNotFound {
+		t.Errorf("old host: status = %d, want 404", status)
+	}
+
+	if status, body := serve(router, "new.example.com"); status != http.StatusOK || body != "new" {
+		t.Errorf("new host: got %d %q, want 200 %q", status, body, "new")
+	}
+}
+
+// Run with -race: readers and a writer share the table with no lock.
+func TestSwapWhileServing(t *testing.T) {
+	tables := []map[string]http.Handler{
+		{"app.example.com": answer("one")},
+		{"app.example.com": answer("two")},
+	}
+	router := NewRouter(tables[0])
+
+	var readers sync.WaitGroup
+
+	for range 8 {
+		readers.Go(func() {
+			for range 2000 {
+				status, body := serve(router, "app.example.com")
+
+				if status != http.StatusOK || (body != "one" && body != "two") {
+					t.Errorf("got %d %q, want 200 and one or two", status, body)
+					return
+				}
+			}
+		})
+	}
+
+	for i := range 2000 {
+		router.Swap(tables[i%2])
+	}
+
+	readers.Wait()
+}
+
+// == helpers ==
 
 // answer returns a handler that writes body, so a test can tell which route ran.
 func answer(body string) http.Handler {

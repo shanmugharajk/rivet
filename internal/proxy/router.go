@@ -4,27 +4,38 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 )
 
-// Router stores handlers for the registered domains
+// Router sends each request to the handler registered for its host.
 type Router struct {
-	routes map[string]http.Handler
+	// The whole table can be swapped while requests are being served.
+	// Load/Store swap the whole pointer in one step:
+	// a reader gets the old table or the new one, never half of each.
+	routes atomic.Pointer[map[string]http.Handler]
 }
 
+// NewRouter returns a Router for routes, keyed by host name.
 func NewRouter(routes map[string]http.Handler) *Router {
-	return &Router{routes: normalizeRoutes(routes)}
+	rt := &Router{}
+	rt.Swap(routes)
+
+	return rt
 }
 
+// ServeHTTP receives every user request and serves it from the upstream matching its host.
 func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	host := NormalizeHost(r.Host)
 
 	if host == "" {
-		http.Error(w, "host is missing", http.StatusBadRequest)
+		http.Error(w, "missing host", http.StatusBadRequest)
 		return
 	}
 
-	if hanlder, ok := rt.routes[host]; ok {
-		hanlder.ServeHTTP(w, r)
+	routes := *rt.routes.Load()
+
+	if handler, ok := routes[host]; ok {
+		handler.ServeHTTP(w, r)
 		return
 	}
 
@@ -41,11 +52,15 @@ func NormalizeHost(host string) string {
 		host = host[1 : len(host)-1]
 	}
 
-	// having '.' trim since chrome allows like,
-	// https://example.com. -> https://example.com.
-	// https://example.com.... -> https://example.com. (one dot)
-	// So we are also normalizing the single dot here
+	// Browsers accept "example.com." with a trailing dot; drop it so it matches "example.com".
 	return strings.ToLower(strings.TrimSuffix(host, "."))
+}
+
+// Swap replaces every route at once. A request already being served
+// finishes on the table it started with.
+func (rt *Router) Swap(routes map[string]http.Handler) {
+	table := normalizeRoutes(routes)
+	rt.routes.Store(&table)
 }
 
 func normalizeRoutes(routes map[string]http.Handler) map[string]http.Handler {

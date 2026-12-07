@@ -1,13 +1,16 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
-	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/shanmugharajk/rivet/internal/cli"
 	"github.com/shanmugharajk/rivet/internal/config"
-	"github.com/shanmugharajk/rivet/internal/proxy"
+	"github.com/shanmugharajk/rivet/internal/server"
 )
 
 func serveCmd() *cli.Command {
@@ -21,7 +24,11 @@ func serveCmd() *cli.Command {
 				return cli.Usagef("serve takes no arguments")
 			}
 
-			return serve(configPath, cmd.Err())
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			context.AfterFunc(ctx, stop) // once ctx is done, a second Ctrl-C kills rivet at once
+
+			return serve(ctx, configPath, cmd.Err())
 		},
 	}
 	cmd.Flags().StringVar(&configPath, "config", "rivet.json", "config file")
@@ -29,27 +36,47 @@ func serveCmd() *cli.Command {
 	return cmd
 }
 
-// serve reads the config file and serves its routes.
-func serve(configPath string, log io.Writer) error {
+// serve proxies the config file's routes until ctx ends; SIGHUP rereads the file.
+func serve(ctx context.Context, configPath string, log io.Writer) error {
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return err
 	}
 
-	routes := handlers(cfg)
-
-	fmt.Fprintf(log, "rivet: listening on %s\n", cfg.HTTPAddress)
-
-	return http.ListenAndServe(cfg.HTTPAddress, proxy.NewRouter(routes))
-}
-
-// handlers builds one handler per host from cfg.
-func handlers(cfg config.Config) map[string]http.Handler {
-	routes := make(map[string]http.Handler, len(cfg.Routes))
-
-	for _, route := range cfg.Routes {
-		routes[route.Host] = proxy.Forward(route.UpstreamURL)
+	srv, err := server.New(cfg, server.DefaultLimits())
+	if err != nil {
+		return err
 	}
 
-	return routes
+	// Caught before the goroutine starts: an early SIGHUP must not kill rivet.
+	hangup := make(chan os.Signal, 1)
+	signal.Notify(hangup, syscall.SIGHUP)
+	defer signal.Stop(hangup)
+
+	go reloadOnHangup(ctx, hangup, srv, configPath, log)
+
+	fmt.Fprintf(log, "rivet: listening on %s\n", srv.Addr())
+
+	return srv.Serve(ctx)
+}
+
+// reloadOnHangup rereads the config on every SIGHUP that hangup brings.
+// A broken file is reported and the old routes stay.
+func reloadOnHangup(ctx context.Context, hangup <-chan os.Signal, srv *server.Server, configPath string, log io.Writer) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-hangup:
+		}
+
+		cfg, err := config.Load(configPath)
+		if err != nil {
+			fmt.Fprintf(log, "rivet: reload failed, old routes kept: %s\n", err)
+			continue
+		}
+
+		srv.Reload(cfg)
+		fmt.Fprintln(log, "rivet: reloaded")
+	}
 }
