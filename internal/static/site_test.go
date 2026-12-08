@@ -241,6 +241,18 @@ func TestFolderReplacedOnDiskIsServedAtOnce(t *testing.T) {
 	}
 }
 
+func TestFolderGoneIsUnavailable(t *testing.T) {
+	site, dir := newSite(t, map[string]string{"index.html": "home"})
+
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+
+	if rec := get(site, "/"); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want 503 once the folder is gone", rec.Code)
+	}
+}
+
 func TestNewSiteNeedsAFolder(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{"file": "x"})

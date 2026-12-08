@@ -1,0 +1,8 @@
+{
+  "sites": [
+    {
+      "host": "site.test",
+      "dir": "site"
+    }
+  ]
+}

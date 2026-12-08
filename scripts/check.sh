@@ -21,3 +21,6 @@ go vet -tags docker,pebble ./...
 
 # -count=1: never a cached result.
 go test -race -count=1 ./...
+
+# Builds rivet and runs it as a user would: config file, real process, signals.
+go test -tags e2e -race -count=1 ./e2e
